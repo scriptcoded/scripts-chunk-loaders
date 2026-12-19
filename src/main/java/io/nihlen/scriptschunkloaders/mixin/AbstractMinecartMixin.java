@@ -55,6 +55,7 @@ public abstract class AbstractMinecartMixin extends Entity implements MinecartEn
 
 	public void scripts_chunk_loaders$startChunkLoader() {
 		if (this.level().isClientSide()) return;
+		if (this.isChunkLoader) return;
 
 		this.isChunkLoader = true;
 
@@ -93,6 +94,8 @@ public abstract class AbstractMinecartMixin extends Entity implements MinecartEn
 	}
 	@Unique
 	public void scripts_chunk_loaders$stopChunkLoader(Boolean keepName) {
+		if (!this.isChunkLoader) return;
+
 		ScriptsChunkLoadersMod.LOGGER.info("Stopping chunk loader '{}' (ID: {}) at ({}, {}, {}) in {}", this.getName().getString(), this.getId(), (int) this.getX(), (int) this.getY(), (int) this.getZ(), this.level().dimension().identifier());
 		this.isChunkLoader = false;
 
