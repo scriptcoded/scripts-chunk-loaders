@@ -1,0 +1,70 @@
+name: Update Minecraft
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    name: Check for new Minecraft release
+    runs-on: ubuntu-latest
+    # Scheduled runs always use the default branch, but be explicit.
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+
+      - name: Look for a new stable release
+        id: update
+        run: node scripts/update-minecraft.mjs
+
+      - uses: actions/setup-java@v4
+        if: steps.update.outputs.version != ''
+        with:
+          java-version: 25
+          distribution: microsoft
+
+      - name: Update Gradle wrapper
+        if: steps.update.outputs.version != ''
+        run: |
+          chmod +x ./gradlew
+          ./gradlew wrapper --gradle-version latest
+
+      - name: Create app token
+        if: steps.update.outputs.version != ''
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.UPDATE_APP_ID }}
+          private-key: ${{ secrets.UPDATE_APP_PRIVATE_KEY }}
+
+      - name: Open pull request
+        if: steps.update.outputs.version != ''
+        uses: peter-evans/create-pull-request@v7
+        with:
+          # An app token is needed so CI runs on the PR.
+          # PRs opened with GITHUB_TOKEN don't trigger other workflows.
+          token: ${{ steps.app.outputs.token }}
+          branch: update/mc-${{ steps.update.outputs.version }}
+          commit-message: "feat: update to mc ${{ steps.update.outputs.version }}"
+          title: "feat: update to mc ${{ steps.update.outputs.version }}"
+          body: |
+            Automated update to Minecraft ${{ steps.update.outputs.version }}.
+
+            Bumps Minecraft, Fabric Loader, Fabric API and Loom in
+            `gradle.properties` and `fabric.mod.json`, and updates the Gradle
+            wrapper.
+
+            - [ ] CI is green
+            - [ ] Tested in-game
+            - [ ] Created `mc/<previous version>` maintenance branch if the old version should keep getting fixes
+
+            Merging this releases to Modrinth.
