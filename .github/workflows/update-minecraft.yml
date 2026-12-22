@@ -1,0 +1,110 @@
+name: Update Minecraft
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  keepalive:
+    name: Keep schedule enabled
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+    steps:
+      # GitHub disables scheduled workflows in public repositories after 60
+      # days without activity. Enabling the workflow again resets that timer.
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/update-minecraft.yml/enable"
+
+  update:
+    name: Check for new Minecraft release
+    runs-on: ubuntu-latest
+    # Scheduled runs always use the default branch, but be explicit.
+    if: github.ref == 'refs/heads/main'
+    # The branch and PR are created with the app token.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+
+      - name: Look for a new stable release
+        id: update
+        run: node scripts/update-minecraft.mjs
+
+      # Opening the PR force-pushes the branch, which would discard any fixes
+      # pushed to it. Delete the branch to have the update regenerated.
+      - name: Check for an existing update branch
+        if: steps.update.outputs.version != ''
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: update/mc-${{ steps.update.outputs.version }}
+        run: |
+          # matching-refs matches by prefix, so look for the exact ref.
+          refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$BRANCH" --jq '.[].ref')
+          if grep -Fxq "refs/heads/$BRANCH" <<< "$refs"; then
+            echo "::notice::$BRANCH already exists, leaving it alone."
+          else
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.branch.outputs.create == 'true'
+        with:
+          java-version: 25
+          distribution: microsoft
+
+      # Runs in an empty project, since the new Loom may not load on the old
+      # Gradle version. This also avoids running unreviewed plugins here.
+      - name: Update Gradle wrapper
+        if: steps.branch.outputs.create == 'true'
+        run: |
+          project=$(mktemp -d)
+          cp -r gradlew gradlew.bat gradle "$project"
+          touch "$project/settings.gradle"
+          (cd "$project" && ./gradlew wrapper --gradle-version latest)
+          cp "$project/gradlew" "$project/gradlew.bat" .
+          cp "$project"/gradle/wrapper/gradle-wrapper.* gradle/wrapper/
+
+      - name: Create app token
+        if: steps.branch.outputs.create == 'true'
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.UPDATE_APP_ID }}
+          private-key: ${{ secrets.UPDATE_APP_PRIVATE_KEY }}
+
+      - name: Open pull request
+        if: steps.branch.outputs.create == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          # An app token is needed so CI runs on the PR.
+          # PRs opened with GITHUB_TOKEN don't trigger other workflows.
+          token: ${{ steps.app.outputs.token }}
+          branch: update/mc-${{ steps.update.outputs.version }}
+          commit-message: "feat: update to mc ${{ steps.update.outputs.version }}"
+          title: "feat: update to mc ${{ steps.update.outputs.version }}"
+          body: |
+            Automated update to Minecraft ${{ steps.update.outputs.version }}.
+
+            Bumps Minecraft, Fabric Loader, Fabric API and Loom in
+            `gradle.properties` and `fabric.mod.json`, and updates the Gradle
+            wrapper.
+
+            - [ ] CI is green
+            - [ ] Tested in-game
+            - [ ] Created `mc/<previous version>` maintenance branch if the old version should keep getting fixes
+
+            Merging this releases to Modrinth.
